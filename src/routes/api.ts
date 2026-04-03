@@ -24,11 +24,81 @@ api.use('*', async (c, next) => {
 // ── Cities ───────────────────────────────────────────────
 api.get('/cities', (c) => c.json(cities))
 
+api.post('/cities', async (c) => {
+  const user = c.get('user') as User
+  if (user.role !== 'super_admin') return c.json({ error: 'Forbidden' }, 403)
+  const body = await c.req.json()
+  const newCity = { id: 'z' + Date.now(), name: body.name, code: body.code || body.name.substring(0,3).toUpperCase() }
+  cities.push(newCity)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'CREATE', entity: 'City', entityId: newCity.id, details: `Created city/zone: ${newCity.name}`, timestamp: new Date().toISOString() })
+  return c.json(newCity, 201)
+})
+
+api.patch('/cities/:id', async (c) => {
+  const user = c.get('user') as User
+  if (user.role !== 'super_admin') return c.json({ error: 'Forbidden' }, 403)
+  const id = c.req.param('id')
+  const idx = cities.findIndex(z => z.id === id)
+  if (idx === -1) return c.json({ error: 'Not found' }, 404)
+  const body = await c.req.json()
+  Object.assign(cities[idx], body)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'UPDATE', entity: 'City', entityId: id, details: `Updated city/zone: ${cities[idx].name}`, timestamp: new Date().toISOString() })
+  return c.json(cities[idx])
+})
+
+api.delete('/cities/:id', async (c) => {
+  const user = c.get('user') as User
+  if (user.role !== 'super_admin') return c.json({ error: 'Forbidden' }, 403)
+  const id = c.req.param('id')
+  const idx = cities.findIndex(z => z.id === id)
+  if (idx === -1) return c.json({ error: 'Not found' }, 404)
+  cities.splice(idx, 1)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'DELETE', entity: 'City', entityId: id, details: `Deleted city/zone id: ${id}`, timestamp: new Date().toISOString() })
+  return c.json({ success: true })
+})
+
 // ── Campuses ─────────────────────────────────────────────
 api.get('/campuses', (c) => {
   const user = c.get('user') as User
   if (user.role === 'super_admin') return c.json(campuses)
   return c.json(campuses.filter(cp => cp.cityId === user.cityId))
+})
+
+api.post('/campuses', async (c) => {
+  const user = c.get('user') as User
+  if (!['super_admin','city_admin'].includes(user.role)) return c.json({ error: 'Forbidden' }, 403)
+  const body = await c.req.json()
+  const cityId = user.role === 'super_admin' ? body.cityId : user.cityId
+  const city = cities.find(z => z.id === cityId)
+  if (!city) return c.json({ error: 'City not found' }, 404)
+  const campusCount = campuses.filter(cp => cp.cityId === cityId).length + 1
+  const newCampus = { id: 'cp' + Date.now(), name: body.name, cityId, code: body.code || city.code + '-' + String(campusCount).padStart(3,'0'), active: true }
+  campuses.push(newCampus)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'CREATE', entity: 'Campus', entityId: newCampus.id, details: `Created campus: ${newCampus.name}`, timestamp: new Date().toISOString() })
+  return c.json(newCampus, 201)
+})
+
+api.patch('/campuses/:id', async (c) => {
+  const user = c.get('user') as User
+  if (!['super_admin','city_admin'].includes(user.role)) return c.json({ error: 'Forbidden' }, 403)
+  const id = c.req.param('id')
+  const idx = campuses.findIndex(cp => cp.id === id)
+  if (idx === -1) return c.json({ error: 'Not found' }, 404)
+  const body = await c.req.json()
+  Object.assign(campuses[idx], body)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'UPDATE', entity: 'Campus', entityId: id, details: `Updated campus: ${campuses[idx].name}`, timestamp: new Date().toISOString() })
+  return c.json(campuses[idx])
+})
+
+api.delete('/campuses/:id', async (c) => {
+  const user = c.get('user') as User
+  if (!['super_admin','city_admin'].includes(user.role)) return c.json({ error: 'Forbidden' }, 403)
+  const id = c.req.param('id')
+  const idx = campuses.findIndex(cp => cp.id === id)
+  if (idx === -1) return c.json({ error: 'Not found' }, 404)
+  campuses.splice(idx, 1)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'DELETE', entity: 'Campus', entityId: id, details: `Deleted campus id: ${id}`, timestamp: new Date().toISOString() })
+  return c.json({ success: true })
 })
 
 // ── Sections ─────────────────────────────────────────────
@@ -38,6 +108,41 @@ api.get('/sections', (c) => {
   if (user.role === 'city_admin') return c.json(sections.filter(s => s.cityId === user.cityId))
   if (user.role === 'campus_admin') return c.json(sections.filter(s => s.campusId === user.campusId))
   return c.json(sections.filter(s => user.sectionIds?.includes(s.id)))
+})
+
+api.post('/sections', async (c) => {
+  const user = c.get('user') as User
+  if (!['super_admin','city_admin','campus_admin'].includes(user.role)) return c.json({ error: 'Forbidden' }, 403)
+  const body = await c.req.json()
+  const campus = campuses.find(cp => cp.id === body.campusId)
+  if (!campus) return c.json({ error: 'Campus not found' }, 404)
+  const newSection = { id: 's' + Date.now(), name: body.name, campusId: body.campusId, cityId: campus.cityId, grade: body.grade || '' }
+  sections.push(newSection)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'CREATE', entity: 'Section', entityId: newSection.id, details: `Created section: ${newSection.name} in campus ${campus.name}`, timestamp: new Date().toISOString() })
+  return c.json(newSection, 201)
+})
+
+api.patch('/sections/:id', async (c) => {
+  const user = c.get('user') as User
+  if (!['super_admin','city_admin','campus_admin'].includes(user.role)) return c.json({ error: 'Forbidden' }, 403)
+  const id = c.req.param('id')
+  const idx = sections.findIndex(s => s.id === id)
+  if (idx === -1) return c.json({ error: 'Not found' }, 404)
+  const body = await c.req.json()
+  Object.assign(sections[idx], body)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'UPDATE', entity: 'Section', entityId: id, details: `Updated section: ${sections[idx].name}`, timestamp: new Date().toISOString() })
+  return c.json(sections[idx])
+})
+
+api.delete('/sections/:id', async (c) => {
+  const user = c.get('user') as User
+  if (!['super_admin','city_admin','campus_admin'].includes(user.role)) return c.json({ error: 'Forbidden' }, 403)
+  const id = c.req.param('id')
+  const idx = sections.findIndex(s => s.id === id)
+  if (idx === -1) return c.json({ error: 'Not found' }, 404)
+  sections.splice(idx, 1)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'DELETE', entity: 'Section', entityId: id, details: `Deleted section id: ${id}`, timestamp: new Date().toISOString() })
+  return c.json({ success: true })
 })
 
 // ── Users ─────────────────────────────────────────────────
@@ -124,9 +229,34 @@ api.post('/courses/:courseId/lessons', async (c) => {
   if (!['faculty', 'campus_admin', 'super_admin'].includes(user.role)) return c.json({ error: 'Forbidden' }, 403)
   const courseId = c.req.param('courseId')
   const body = await c.req.json()
-  const newLesson = { id: 'l' + Date.now(), courseId, ...body }
+  const maxOrder = lessons.filter(l => l.courseId === courseId).reduce((m, l) => Math.max(m, l.order), 0)
+  const newLesson = { id: 'l' + Date.now(), courseId, ...body, order: body.order || maxOrder + 1 }
   lessons.push(newLesson)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'CREATE', entity: 'Lesson', entityId: newLesson.id, details: `Added lesson "${newLesson.title}" to course ${courseId}`, timestamp: new Date().toISOString() })
   return c.json(newLesson, 201)
+})
+
+api.patch('/lessons/:id', async (c) => {
+  const user = c.get('user') as User
+  if (!['faculty', 'campus_admin', 'super_admin'].includes(user.role)) return c.json({ error: 'Forbidden' }, 403)
+  const id = c.req.param('id')
+  const idx = lessons.findIndex(l => l.id === id)
+  if (idx === -1) return c.json({ error: 'Not found' }, 404)
+  const body = await c.req.json()
+  Object.assign(lessons[idx], body)
+  return c.json(lessons[idx])
+})
+
+api.delete('/lessons/:id', async (c) => {
+  const user = c.get('user') as User
+  if (!['faculty', 'campus_admin', 'super_admin'].includes(user.role)) return c.json({ error: 'Forbidden' }, 403)
+  const id = c.req.param('id')
+  const idx = lessons.findIndex(l => l.id === id)
+  if (idx === -1) return c.json({ error: 'Not found' }, 404)
+  const lessonTitle = lessons[idx].title
+  lessons.splice(idx, 1)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'DELETE', entity: 'Lesson', entityId: id, details: `Deleted lesson "${lessonTitle}"`, timestamp: new Date().toISOString() })
+  return c.json({ success: true })
 })
 
 // ── Quizzes ───────────────────────────────────────────────
@@ -142,7 +272,20 @@ api.post('/courses/:courseId/quizzes', async (c) => {
   const body = await c.req.json()
   const newQuiz = { id: 'q' + Date.now(), courseId, ...body }
   quizzes.push(newQuiz)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'CREATE', entity: 'Quiz', entityId: newQuiz.id, details: `Created quiz "${newQuiz.title}" for course ${courseId}`, timestamp: new Date().toISOString() })
   return c.json(newQuiz, 201)
+})
+
+api.delete('/quizzes/:id', async (c) => {
+  const user = c.get('user') as User
+  if (!['faculty', 'campus_admin', 'super_admin'].includes(user.role)) return c.json({ error: 'Forbidden' }, 403)
+  const id = c.req.param('id')
+  const idx = quizzes.findIndex(q => q.id === id)
+  if (idx === -1) return c.json({ error: 'Not found' }, 404)
+  const quizTitle = quizzes[idx].title
+  quizzes.splice(idx, 1)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'DELETE', entity: 'Quiz', entityId: id, details: `Deleted quiz "${quizTitle}"`, timestamp: new Date().toISOString() })
+  return c.json({ success: true })
 })
 
 // ── Assignments ───────────────────────────────────────────
