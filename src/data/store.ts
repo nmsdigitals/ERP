@@ -89,6 +89,9 @@ export interface Assignment {
   description: string;
   dueDate: string;
   maxScore: number;
+  referencePdfData?: string;       // base64 data URL of reference PDF/image screenshot
+  referencePdfName?: string;       // original filename of the reference
+  referencePdfType?: string;       // MIME type e.g. 'application/pdf' or 'image/png'
 }
 
 export interface Enrollment {
@@ -129,6 +132,8 @@ export interface AssignmentSubmission {
   courseId: string;
   fileUrl?: string;
   fileOriginalName?: string;
+  filePdfData?: string;            // base64 data URL of student uploaded PDF
+  filePdfType?: string;            // MIME type
   text?: string;
   status: 'submitted' | 'graded' | 'returned';
   score?: number;

@@ -671,6 +671,7 @@ async function renderCourseDetail(courseId) {
         ${['faculty','campus_admin','super_admin'].includes(role) ? `<div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-secondary btn-sm" onclick="openAddLessonModal('${courseId}')"><i class="fas fa-plus"></i> Add Lesson</button>
           <button class="btn btn-secondary btn-sm" onclick="openAddQuizModal('${courseId}','')"><i class="fas fa-question-circle"></i> Add Quiz</button>
+          <button class="btn btn-primary btn-sm" onclick="openAddAssignmentModal('${courseId}')"><i class="fas fa-file-alt"></i> Add Assignment</button>
           <button class="btn btn-secondary btn-sm" onclick="toggleCourseStatus('${courseId}','${course.status}')">
             <i class="fas ${course.status==='published'?'fa-eye-slash':'fa-eye'}"></i> ${course.status==='published'?'Archive':'Publish'}
           </button>
@@ -755,22 +756,41 @@ async function renderCourseDetail(courseId) {
 
   if (assignments.length > 0) {
     html += '<div class="card" style="padding:20px;"><h4 style="margin:0 0 12px;font-size:0.9rem;font-weight:600;">📋 Assignments</h4>';
+    // Cache assignments for PDF viewer lookups
+    window._assignmentCache = window._assignmentCache || {};
     assignments.forEach(a => {
+      window._assignmentCache[a.id] = a;
       const sub = subData.find(s => s.assignmentId===a.id);
+      // Cache submissions too for student PDF viewer
+      if (sub) { window._submissionCache = window._submissionCache||{}; window._submissionCache[sub.id] = sub; }
       const aQuiz = quizzes.find(q => q.id===a.quizId);
       const quizPassed = aQuiz ? qaData.some(qa => qa.quizId===aQuiz.id&&qa.passed) : true;
       html += `<div style="padding:12px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:8px;">
-        <div style="font-weight:600;font-size:0.8rem;margin-bottom:4px;">${a.title}</div>
-        <div style="font-size:0.73rem;color:#6b7280;margin-bottom:6px;">Due: ${new Date(a.dueDate).toLocaleDateString()}</div>
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:4px;">
+          <div style="font-weight:600;font-size:0.8rem;">${a.title}</div>
+          ${['faculty','campus_admin','super_admin'].includes(role) ? `<button class="btn btn-danger btn-sm" style="flex-shrink:0;" onclick="deleteAssignmentConfirm('${a.id}','${courseId}','${a.title.replace(/'/g,"\\'")}')"><i class="fas fa-trash"></i></button>` : ''}
+        </div>
+        <div style="font-size:0.73rem;color:#6b7280;margin-bottom:4px;">Due: ${new Date(a.dueDate).toLocaleDateString()} | Max: ${a.maxScore} pts</div>
+        ${a.description ? `<div style="font-size:0.72rem;color:#374151;margin-bottom:6px;line-height:1.4;">${a.description}</div>` : ''}
+        ${a.referencePdfName ? `<div style="margin-bottom:6px;">
+          <button onclick="viewReferencePdfCached('${a.id}')" class="btn btn-secondary btn-sm" style="font-size:0.7rem;padding:4px 8px;">
+            <i class="fas fa-file-pdf" style="color:#dc2626;"></i> Reference: ${a.referencePdfName}
+          </button>
+        </div>` : ''}
         ${sub
-          ? `<span class="chip ${sub.status==='graded'?'chip-green':sub.status==='returned'?'chip-red':'chip-blue'}">${sub.status}${sub.score!==undefined?' ('+sub.score+'/'+a.maxScore+')':''}</span>`
+          ? `<span class="chip ${sub.status==='graded'?'chip-green':sub.status==='returned'?'chip-red':'chip-blue'}">${sub.status}${sub.score!==undefined?' ('+sub.score+'/'+a.maxScore+')':''}</span>
+             ${sub.filePdfData ? `<button onclick="viewStudentPdfCached('${sub.id}')" class="btn btn-secondary btn-sm" style="font-size:0.7rem;padding:4px 8px;margin-left:6px;"><i class="fas fa-file-pdf" style="color:#2563eb;"></i> My PDF</button>` : ''}`
           : quizPassed&&role==='student'
             ? `<button class="btn btn-success btn-sm" onclick="openSubmitAssignmentModal('${a.id}','${courseId}')"><i class="fas fa-upload"></i> Submit</button>`
-            : '<span class="chip chip-gray">🔒 Pass quiz first</span>'
+            : role==='student' ? '<span class="chip chip-gray">🔒 Pass quiz first</span>' : ''
         }
       </div>`;
     });
     html += '</div>';
+  }
+  // Faculty "Add Assignment" shortcut if no assignments yet
+  if (assignments.length === 0 && ['faculty','campus_admin','super_admin'].includes(role)) {
+    html += `<div class="card" style="padding:20px;"><button class="btn btn-primary" onclick="openAddAssignmentModal('${courseId}')"><i class="fas fa-plus"></i> Add First Assignment</button></div>`;
   }
   html += '</div></div>';
   document.getElementById('pageContainer').innerHTML = html;
@@ -1574,7 +1594,152 @@ async function saveQuiz(courseId, lessonId) {
   closeModal(); showToast('Quiz saved!','success'); await renderCourseDetail(courseId);
 }
 
-// ── Enroll Student ─────────────────────────────────────────
+// ── Add Assignment (Teacher) ───────────────────────────────
+function openAddAssignmentModal(courseId) {
+  api('/api/courses/'+courseId+'/quizzes').then(quizzes => {
+    const quizOptions = (quizzes||[]).map(q => `<option value="${q.id}">${q.title}</option>`).join('');
+    showModal(`<div class="modal" style="max-width:620px;">
+      <div class="modal-header" style="background:linear-gradient(135deg,#1e3a5f,#2563eb);color:white;border-radius:10px 10px 0 0;padding:16px 20px;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <i class="fas fa-file-alt" style="font-size:1.1rem;"></i>
+          <h3 style="margin:0;font-size:1rem;font-weight:700;">Add New Assignment</h3>
+        </div>
+        <button onclick="closeModal()" style="background:rgba(255,255,255,0.2);border:none;cursor:pointer;font-size:1.2rem;color:white;border-radius:6px;width:28px;height:28px;display:flex;align-items:center;justify-content:center;line-height:1;">&times;</button>
+      </div>
+      <div class="modal-body" style="display:grid;gap:14px;">
+        <div><label class="form-label">Assignment Title *</label>
+          <input id="at" class="form-input" placeholder="e.g. Cell Theory Research Assignment">
+        </div>
+        <div><label class="form-label">Description / Instructions *</label>
+          <textarea id="ad" class="form-input" rows="3" placeholder="Describe what students need to do..."></textarea>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <div><label class="form-label">Due Date *</label>
+            <input id="add" class="form-input" type="datetime-local">
+          </div>
+          <div><label class="form-label">Max Score</label>
+            <input id="ams" class="form-input" type="number" value="100" min="1">
+          </div>
+        </div>
+        <div><label class="form-label">Linked Quiz (students must pass to unlock)</label>
+          <select id="aqid" class="form-input">
+            <option value="">— No quiz required —</option>
+            ${quizOptions}
+          </select>
+        </div>
+        <div>
+          <label class="form-label" style="display:flex;align-items:center;gap:6px;">
+            <i class="fas fa-file-pdf" style="color:#dc2626;"></i> Reference Screenshot / PDF
+            <span style="font-size:0.7rem;color:#6b7280;font-weight:400;">(optional – for student guidance)</span>
+          </label>
+          <div id="refFileDropZone" style="border:2px dashed #d1d5db;border-radius:10px;padding:20px;text-align:center;cursor:pointer;transition:all 0.2s;background:#fafafa;"
+            onclick="document.getElementById('refFileInput').click()"
+            ondragover="event.preventDefault();this.style.borderColor='#2563eb';this.style.background='#eff6ff';"
+            ondragleave="this.style.borderColor='#d1d5db';this.style.background='#fafafa';"
+            ondrop="handleRefFileDrop(event)">
+            <i class="fas fa-cloud-upload-alt" style="font-size:2rem;color:#9ca3af;margin-bottom:8px;display:block;"></i>
+            <div style="font-size:0.825rem;color:#6b7280;">Click to browse or drag & drop reference file</div>
+            <div style="font-size:0.72rem;color:#9ca3af;margin-top:4px;">Upload a screenshot, PDF, or image to guide students</div>
+          </div>
+          <input type="file" id="refFileInput" accept=".pdf,.jpg,.jpeg,.png,.webp" style="display:none;" onchange="handleRefFileSelect(this)">
+          <div id="refFilePreview" style="display:none;margin-top:10px;">
+            <div style="padding:10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;margin-bottom:8px;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <i class="fas fa-file-check" style="color:#2563eb;font-size:1.1rem;"></i>
+                <div style="flex:1;">
+                  <div id="refFileName" style="font-weight:600;font-size:0.8rem;color:#1e40af;"></div>
+                  <div id="refFileSize" style="font-size:0.7rem;color:#6b7280;"></div>
+                </div>
+                <button onclick="clearRefFile()" class="btn btn-danger btn-sm" style="font-size:0.7rem;padding:3px 8px;"><i class="fas fa-times"></i></button>
+              </div>
+            </div>
+            <div id="refImgPreview"></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button class="btn btn-primary" onclick="saveAssignment('${courseId}')"><i class="fas fa-save"></i> Save Assignment</button>
+      </div>
+    </div>`);
+  });
+}
+function handleRefFileSelect(input) {
+  if (input.files && input.files[0]) readRefFile(input.files[0]);
+}
+function handleRefFileDrop(e) {
+  e.preventDefault();
+  document.getElementById('refFileDropZone').style.borderColor='#d1d5db';
+  document.getElementById('refFileDropZone').style.background='#fafafa';
+  const file = e.dataTransfer.files[0];
+  if (file) readRefFile(file);
+}
+function readRefFile(file) {
+  if (file.size > 10 * 1024 * 1024) { showToast('File too large. Max 10MB allowed.','error'); return; }
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    window._refPdfData = e.target.result;
+    window._refPdfName = file.name;
+    window._refPdfType = file.type;
+    document.getElementById('refFileName').textContent = file.name;
+    document.getElementById('refFileSize').textContent = (file.size/1024).toFixed(1)+' KB';
+    document.getElementById('refFilePreview').style.display = 'block';
+    document.getElementById('refFileDropZone').style.display = 'none';
+    const prev = document.getElementById('refImgPreview');
+    if (file.type.startsWith('image/')) {
+      prev.innerHTML = `<img src="${e.target.result}" style="width:100%;max-height:200px;object-fit:contain;border-radius:8px;border:1px solid #e2e8f0;">`;
+    } else {
+      prev.innerHTML = `<div style="padding:8px;background:#f8fafc;border-radius:6px;font-size:0.75rem;color:#6b7280;text-align:center;"><i class="fas fa-file-pdf" style="color:#dc2626;margin-right:4px;"></i>PDF ready to attach</div>`;
+    }
+  };
+  reader.readAsDataURL(file);
+}
+function clearRefFile() {
+  window._refPdfData = null; window._refPdfName = null; window._refPdfType = null;
+  document.getElementById('refFilePreview').style.display = 'none';
+  document.getElementById('refFileDropZone').style.display = 'block';
+  document.getElementById('refFileInput').value = '';
+  document.getElementById('refImgPreview').innerHTML = '';
+}
+async function saveAssignment(courseId) {
+  const title = document.getElementById('at').value.trim();
+  const description = document.getElementById('ad').value.trim();
+  const dueDate = document.getElementById('add').value;
+  const maxScore = parseInt(document.getElementById('ams').value)||100;
+  const quizId = document.getElementById('aqid').value;
+  if (!title) return showToast('Assignment title is required','error');
+  if (!description) return showToast('Description/instructions are required','error');
+  if (!dueDate) return showToast('Due date is required','error');
+  const data = {
+    title, description, dueDate: new Date(dueDate).toISOString(), maxScore,
+    quizId: quizId||'',
+    referencePdfData: window._refPdfData||null,
+    referencePdfName: window._refPdfName||null,
+    referencePdfType: window._refPdfType||null
+  };
+  const res = await api('/api/courses/'+courseId+'/assignments',{method:'POST',body:JSON.stringify(data)});
+  if (res?.error) return showToast(res.error,'error');
+  window._refPdfData = null; window._refPdfName = null; window._refPdfType = null;
+  closeModal(); showToast('Assignment created!','success'); await renderCourseDetail(courseId);
+}
+function deleteAssignmentConfirm(assignmentId, courseId, title) {
+  showModal(`<div class="modal" style="max-width:420px;">
+    <div class="modal-header"><h3 style="margin:0;font-size:1rem;color:#dc2626;"><i class="fas fa-exclamation-triangle"></i> Delete Assignment</h3>
+      <button onclick="closeModal()" style="background:none;border:none;cursor:pointer;font-size:1.4rem;color:#9ca3af;">&times;</button></div>
+    <div class="modal-body">
+      <p style="margin:0;font-size:0.875rem;color:#374151;">Are you sure you want to delete <strong>"${title}"</strong>? This cannot be undone.</p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-danger" onclick="deleteAssignment('${assignmentId}','${courseId}')"><i class="fas fa-trash"></i> Delete</button>
+    </div>
+  </div>`);
+}
+async function deleteAssignment(assignmentId, courseId) {
+  const res = await api('/api/courses/'+courseId+'/assignments/'+assignmentId,{method:'DELETE'});
+  if (res?.error) return showToast(res.error,'error');
+  closeModal(); showToast('Assignment deleted','success'); await renderCourseDetail(courseId);
+}
 async function openEnrollModal() {
   const allUsers = appData.users.length ? appData.users : await api('/api/users')||[];
   const allCourses = appData.courses.length ? appData.courses : await api('/api/courses')||[];
@@ -1605,24 +1770,165 @@ async function enrollStudent() {
 
 // ── Submit Assignment ──────────────────────────────────────
 function openSubmitAssignmentModal(assignmentId, courseId) {
-  showModal(`<div class="modal">
-    <div class="modal-header"><h3 style="margin:0;font-size:1rem;">Submit Assignment</h3>
+  // Fetch assignment details to show reference PDF if available
+  api('/api/courses/'+courseId+'/assignments').then(assignments => {
+    const a = (assignments||[]).find(x => x.id === assignmentId);
+    // Cache assignment for PDF viewer
+    if (a) { window._assignmentCache = window._assignmentCache||{}; window._assignmentCache[a.id] = a; }
+    const refHtml = a?.referencePdfName ? `
+      <div style="background:#fef3c7;border:1px solid #fcd34d;border-radius:8px;padding:10px;display:flex;align-items:center;gap:10px;">
+        <i class="fas fa-file-pdf" style="color:#dc2626;font-size:1.2rem;"></i>
+        <div style="flex:1;">
+          <div style="font-size:0.75rem;font-weight:600;color:#92400e;">Teacher Reference File</div>
+          <div style="font-size:0.7rem;color:#78350f;">${a.referencePdfName}</div>
+        </div>
+        <button onclick="viewReferencePdfCached('${a.id}')" class="btn btn-secondary btn-sm" style="font-size:0.7rem;padding:4px 10px;"><i class="fas fa-eye"></i> View</button>
+      </div>` : '';
+    showModal(`<div class="modal" style="max-width:580px;">
+      <div class="modal-header" style="background:linear-gradient(135deg,#059669,#10b981);color:white;border-radius:10px 10px 0 0;padding:16px 20px;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <i class="fas fa-upload" style="font-size:1.1rem;"></i>
+          <h3 style="margin:0;font-size:1rem;font-weight:700;">Submit Assignment</h3>
+        </div>
+        <button onclick="closeModal()" style="background:rgba(255,255,255,0.2);border:none;cursor:pointer;font-size:1.2rem;color:white;border-radius:6px;width:28px;height:28px;display:flex;align-items:center;justify-content:center;line-height:1;">&times;</button>
+      </div>
+      <div class="modal-body" style="display:grid;gap:14px;">
+        ${refHtml}
+        <div><label class="form-label">Your Response *</label>
+          <textarea id="subText" class="form-input" rows="4" placeholder="Write your response, notes, or comments here..."></textarea>
+        </div>
+        <div>
+          <label class="form-label" style="display:flex;align-items:center;gap:6px;">
+            <i class="fas fa-file-pdf" style="color:#dc2626;"></i> Upload PDF / Image File
+            <span style="font-size:0.7rem;color:#6b7280;font-weight:400;">(optional – PDF, JPG, PNG up to 10MB)</span>
+          </label>
+          <div id="subFileDropZone" style="border:2px dashed #d1d5db;border-radius:10px;padding:20px;text-align:center;cursor:pointer;transition:all 0.2s;background:#fafafa;"
+            onclick="document.getElementById('subFileInput').click()"
+            ondragover="event.preventDefault();this.style.borderColor='#059669';this.style.background='#ecfdf5';"
+            ondragleave="this.style.borderColor='#d1d5db';this.style.background='#fafafa';"
+            ondrop="handleSubFileDrop(event)">
+            <i class="fas fa-cloud-upload-alt" style="font-size:2rem;color:#9ca3af;margin-bottom:8px;display:block;"></i>
+            <div style="font-size:0.825rem;color:#6b7280;">Click to browse or drag & drop your file here</div>
+            <div style="font-size:0.72rem;color:#9ca3af;margin-top:4px;">Supports PDF, JPG, PNG, DOC</div>
+          </div>
+          <input type="file" id="subFileInput" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx" style="display:none;" onchange="handleSubFileSelect(this)">
+          <div id="subFilePreview" style="display:none;margin-top:10px;padding:10px;background:#f0fdf4;border:1px solid #86efac;border-radius:8px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <i class="fas fa-file-check" style="color:#16a34a;font-size:1.1rem;"></i>
+              <div style="flex:1;">
+                <div id="subFileName" style="font-weight:600;font-size:0.8rem;color:#15803d;"></div>
+                <div id="subFileSize" style="font-size:0.7rem;color:#6b7280;"></div>
+              </div>
+              <button onclick="clearSubFile()" class="btn btn-danger btn-sm" style="font-size:0.7rem;padding:3px 8px;"><i class="fas fa-times"></i></button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button class="btn btn-success" onclick="submitAssignment('${assignmentId}','${courseId}')"><i class="fas fa-paper-plane"></i> Submit Assignment</button>
+      </div>
+    </div>`);
+  });
+}
+function handleSubFileSelect(input) {
+  if (input.files && input.files[0]) readSubFile(input.files[0]);
+}
+function handleSubFileDrop(e) {
+  e.preventDefault();
+  document.getElementById('subFileDropZone').style.borderColor='#d1d5db';
+  document.getElementById('subFileDropZone').style.background='#fafafa';
+  const file = e.dataTransfer.files[0];
+  if (file) readSubFile(file);
+}
+function readSubFile(file) {
+  if (file.size > 10 * 1024 * 1024) { showToast('File too large. Max 10MB allowed.','error'); return; }
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    window._subPdfData = e.target.result;
+    window._subPdfName = file.name;
+    window._subPdfType = file.type;
+    document.getElementById('subFileName').textContent = file.name;
+    document.getElementById('subFileSize').textContent = (file.size/1024).toFixed(1)+' KB';
+    document.getElementById('subFilePreview').style.display='block';
+    document.getElementById('subFileDropZone').style.display='none';
+  };
+  reader.readAsDataURL(file);
+}
+function clearSubFile() {
+  window._subPdfData = null; window._subPdfName = null; window._subPdfType = null;
+  document.getElementById('subFilePreview').style.display='none';
+  document.getElementById('subFileDropZone').style.display='block';
+  document.getElementById('subFileInput').value='';
+}
+async function viewAssignmentRefById(assignmentId, courseId) {
+  const assignments = await api('/api/courses/'+courseId+'/assignments')||[];
+  const a = assignments.find(x => x.id===assignmentId);
+  if (a) viewReferencePdf(a);
+}
+function viewReferencePdfCached(assignmentId) {
+  const a = (window._assignmentCache||{})[assignmentId];
+  if (a) viewReferencePdf(a);
+  else showToast('Reference data not available','error');
+}
+function viewReferencePdf(assignmentObj) {
+  if (!assignmentObj || !assignmentObj.referencePdfData) {
+    showToast('Reference file not available','error'); return;
+  }
+  const isImage = assignmentObj.referencePdfType && assignmentObj.referencePdfType.startsWith('image/');
+  showModal(`<div class="modal" style="max-width:780px;">
+    <div class="modal-header"><h3 style="margin:0;font-size:1rem;font-weight:700;"><i class="fas fa-file-pdf" style="color:#dc2626;margin-right:8px;"></i>Reference: ${assignmentObj.referencePdfName}</h3>
       <button onclick="closeModal()" style="background:none;border:none;cursor:pointer;font-size:1.4rem;color:#9ca3af;line-height:1;">&times;</button></div>
-    <div class="modal-body" style="display:grid;gap:14px;">
-      <div><label class="form-label">Your Response *</label><textarea id="subText" class="form-input" rows="5" placeholder="Write your response here..."></textarea></div>
-      <div><label class="form-label">File Name (optional)</label><input id="subFile" class="form-input" placeholder="my_assignment.pdf"></div>
+    <div class="modal-body" style="padding:0;">
+      ${isImage
+        ? `<img src="${assignmentObj.referencePdfData}" style="width:100%;max-height:70vh;object-fit:contain;border-radius:0 0 10px 10px;">`
+        : `<iframe src="${assignmentObj.referencePdfData}" style="width:100%;height:70vh;border:none;border-radius:0 0 10px 10px;"></iframe>`}
     </div>
-    <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-      <button class="btn btn-success" onclick="submitAssignment('${assignmentId}','${courseId}')"><i class="fas fa-upload"></i> Submit</button></div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeModal()">Close</button>
+      <a href="${assignmentObj.referencePdfData}" download="${assignmentObj.referencePdfName}" class="btn btn-primary"><i class="fas fa-download"></i> Download</a>
+    </div>
+  </div>`);
+}
+function viewStudentPdfCached(submissionId) {
+  const sub = (window._submissionCache||{})[submissionId];
+  if (sub) viewStudentPdfData(sub);
+  else viewStudentPdf(submissionId);
+}
+function viewStudentPdf(submissionId) {
+  api('/api/submissions').then(subs => {
+    const sub = (subs||[]).find(s => s.id===submissionId);
+    if (sub) viewStudentPdfData(sub);
+    else showToast('File not available','error');
+  });
+}
+function viewStudentPdfData(sub) {
+  if (!sub.filePdfData) { showToast('File not available','error'); return; }
+  const isImage = sub.filePdfType && sub.filePdfType.startsWith('image/');
+  showModal(`<div class="modal" style="max-width:780px;">
+    <div class="modal-header"><h3 style="margin:0;font-size:1rem;font-weight:700;"><i class="fas fa-file" style="color:#2563eb;margin-right:8px;"></i>Student File: ${sub.fileOriginalName||'submission'}</h3>
+      <button onclick="closeModal()" style="background:none;border:none;cursor:pointer;font-size:1.4rem;color:#9ca3af;line-height:1;">&times;</button></div>
+    <div class="modal-body" style="padding:0;">
+      ${isImage
+        ? `<img src="${sub.filePdfData}" style="width:100%;max-height:70vh;object-fit:contain;border-radius:0 0 10px 10px;">`
+        : `<iframe src="${sub.filePdfData}" style="width:100%;height:70vh;border:none;border-radius:0 0 10px 10px;"></iframe>`}
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeModal()">Close</button>
+      <a href="${sub.filePdfData}" download="${sub.fileOriginalName||'submission'}" class="btn btn-primary"><i class="fas fa-download"></i> Download</a>
+    </div>
   </div>`);
 }
 async function submitAssignment(assignmentId, courseId) {
-  const text = document.getElementById('subText').value;
-  const fileOriginalName = document.getElementById('subFile').value;
-  if (!text) return showToast('Write your response first','error');
-  const res = await api('/api/submissions',{method:'POST',body:JSON.stringify({assignmentId,courseId,text,fileOriginalName})});
+  const text = document.getElementById('subText')?.value || '';
+  const filePdfData = window._subPdfData || null;
+  const fileOriginalName = window._subPdfName || null;
+  const filePdfType = window._subPdfType || null;
+  if (!text && !filePdfData) return showToast('Write a response or upload a file','error');
+  const res = await api('/api/submissions',{method:'POST',body:JSON.stringify({assignmentId,courseId,text,fileOriginalName,filePdfData,filePdfType})});
   if (res?.error) return showToast(res.error,'error');
-  closeModal(); showToast('Assignment submitted!','success'); await renderCourseDetail(courseId);
+  window._subPdfData = null; window._subPdfName = null; window._subPdfType = null;
+  closeModal(); showToast('Assignment submitted successfully!','success'); await renderCourseDetail(courseId);
 }
 
 // ── Grade Submission ───────────────────────────────────────
@@ -1630,15 +1936,26 @@ async function openGradeModal(submissionId) {
   const submissions = await api('/api/submissions')||[];
   const sub = submissions.find(s => s.id===submissionId);
   if (!sub) return;
-  showModal(`<div class="modal">
+  const isImage = sub.filePdfType && sub.filePdfType.startsWith('image/');
+  showModal(`<div class="modal" style="max-width:640px;">
     <div class="modal-header"><h3 style="margin:0;font-size:1rem;">Grade Submission</h3>
       <button onclick="closeModal()" style="background:none;border:none;cursor:pointer;font-size:1.4rem;color:#9ca3af;line-height:1;">&times;</button></div>
     <div class="modal-body" style="display:grid;gap:14px;">
       <div style="padding:14px;background:#f8fafc;border-radius:8px;">
         <div style="font-size:0.8rem;font-weight:600;margin-bottom:6px;">Student Response:</div>
-        <p style="margin:0;font-size:0.875rem;color:#374151;line-height:1.5;">${sub.text||'No text response'}</p>
-        ${sub.fileOriginalName ? `<p style="margin:8px 0 0;font-size:0.75rem;color:#6b7280;"><i class="fas fa-file"></i> ${sub.fileOriginalName}</p>` : ''}
+        <p style="margin:0;font-size:0.875rem;color:#374151;line-height:1.5;">${sub.text||'<em style="color:#9ca3af;">No text response provided</em>'}</p>
+        ${sub.fileOriginalName ? `<div style="margin-top:10px;padding:8px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;display:flex;align-items:center;gap:8px;">
+          <i class="fas fa-file-pdf" style="color:#2563eb;"></i>
+          <span style="font-size:0.78rem;font-weight:600;color:#1e40af;flex:1;">${sub.fileOriginalName}</span>
+          ${sub.filePdfData ? `<button onclick="openStudentFileViewer_${submissionId}()" class="btn btn-secondary btn-sm" style="font-size:0.7rem;padding:3px 8px;" id="viewFileBtn_${submissionId}"><i class="fas fa-eye"></i> View File</button>
+          <a href="${sub.filePdfData}" download="${sub.fileOriginalName}" class="btn btn-primary btn-sm" style="font-size:0.7rem;padding:3px 8px;"><i class="fas fa-download"></i></a>` : ''}
+        </div>` : ''}
       </div>
+      ${sub.filePdfData ? `<div id="inlineFileViewer_${submissionId}" style="display:none;">
+        ${isImage
+          ? `<img src="${sub.filePdfData}" style="width:100%;max-height:400px;object-fit:contain;border-radius:8px;border:1px solid #e2e8f0;">`
+          : `<iframe src="${sub.filePdfData}" style="width:100%;height:350px;border:1px solid #e2e8f0;border-radius:8px;"></iframe>`}
+      </div>` : ''}
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
         <div><label class="form-label">Score (0-100) *</label><input id="gScore" class="form-input" type="number" min="0" max="100" value="${sub.score||''}" placeholder="85"></div>
         <div><label class="form-label">Status</label><select id="gStatus" class="form-input">
@@ -1651,6 +1968,13 @@ async function openGradeModal(submissionId) {
     <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
       <button class="btn btn-success" onclick="gradeSubmission('${submissionId}')"><i class="fas fa-check"></i> Save Grade</button></div>
   </div>`);
+  // Attach toggle function after modal renders
+  window['openStudentFileViewer_'+submissionId] = function() {
+    const el = document.getElementById('inlineFileViewer_'+submissionId);
+    const btn = document.getElementById('viewFileBtn_'+submissionId);
+    if (el.style.display==='none') { el.style.display='block'; if(btn) btn.innerHTML='<i class="fas fa-eye-slash"></i> Hide'; }
+    else { el.style.display='none'; if(btn) btn.innerHTML='<i class="fas fa-eye"></i> View File'; }
+  };
 }
 async function gradeSubmission(submissionId) {
   const score = parseInt(document.getElementById('gScore').value);

@@ -304,6 +304,17 @@ api.post('/courses/:courseId/assignments', async (c) => {
   return c.json(newAssignment, 201)
 })
 
+api.delete('/courses/:courseId/assignments/:assignmentId', async (c) => {
+  const user = c.get('user') as User
+  if (!['faculty', 'campus_admin', 'super_admin'].includes(user.role)) return c.json({ error: 'Forbidden' }, 403)
+  const assignmentId = c.req.param('assignmentId')
+  const idx = assignments.findIndex(a => a.id === assignmentId)
+  if (idx === -1) return c.json({ error: 'Assignment not found' }, 404)
+  assignments.splice(idx, 1)
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'DELETE', entity: 'Assignment', entityId: assignmentId, details: `${user.name} deleted assignment ${assignmentId}`, timestamp: new Date().toISOString() })
+  return c.json({ success: true })
+})
+
 // ── Video Progress ─────────────────────────────────────────
 api.post('/progress/video', async (c) => {
   const user = c.get('user') as User
@@ -388,7 +399,7 @@ api.get('/submissions', (c) => {
 api.post('/submissions', async (c) => {
   const user = c.get('user') as User
   if (user.role !== 'student') return c.json({ error: 'Forbidden' }, 403)
-  const { assignmentId, courseId, text, fileOriginalName } = await c.req.json()
+  const { assignmentId, courseId, text, fileOriginalName, filePdfData, filePdfType } = await c.req.json()
   
   // Check quiz gate
   const assignment = assignments.find(a => a.id === assignmentId)
@@ -398,11 +409,11 @@ api.post('/submissions', async (c) => {
   
   const sub: AssignmentSubmission = {
     id: 'sub' + Date.now(), studentId: user.id, assignmentId, courseId,
-    text, fileOriginalName, status: 'submitted',
+    text, fileOriginalName, filePdfData, filePdfType, status: 'submitted',
     submittedAt: new Date().toISOString()
   }
   assignmentSubmissions.push(sub)
-  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'SUBMIT', entity: 'Assignment', entityId: sub.id, details: `${user.name} submitted assignment ${assignmentId}`, timestamp: new Date().toISOString() })
+  auditLogs.push({ id: 'al' + Date.now(), userId: user.id, action: 'SUBMIT', entity: 'Assignment', entityId: sub.id, details: `${user.name} submitted assignment ${assignmentId}${fileOriginalName ? ' with file: ' + fileOriginalName : ''}`, timestamp: new Date().toISOString() })
   return c.json(sub, 201)
 })
 
